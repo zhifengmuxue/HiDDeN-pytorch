@@ -1,0 +1,10 @@
+run/*
+dataset/*
+__pycache__/*
+*/__pycache__/*
+**/__pycache__/*
+**/*.pt
+
+.DS_Store
+*.pdf
+HiDDeN_LUA

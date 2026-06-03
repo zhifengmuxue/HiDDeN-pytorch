@@ -1,0 +1,6 @@
+torch
+torchvision
+tensorboardX
+PyYAML
+Pillow
+tqdm

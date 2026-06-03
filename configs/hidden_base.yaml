@@ -48,7 +48,7 @@ training:
   weight_decay: 0.0
   use_amp: true
   log_interval: 10
-  save_interval: 5
+  save_interval: 1
 
 loss:
   encoder_weight: 1.0

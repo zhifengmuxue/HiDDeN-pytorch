@@ -41,6 +41,7 @@ def build_model(config: dict, device: torch.device) -> HiddenModel:
     model_cfg = config["model"]
     dataset_cfg = config["dataset"]
     noise_config = dict(config.get("noise", {}) or {})
+    noise_config.setdefault("image_size", int(dataset_cfg["image_size"]))
     noise_config.setdefault("input_color_mode", str(dataset_cfg.get("color_mode", "rgb")).lower())
     noise_config.setdefault("uv_offset", float(dataset_cfg.get("uv_offset", 0.5)))
     model = HiddenModel(

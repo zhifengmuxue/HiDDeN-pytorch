@@ -144,6 +144,7 @@ class Trainer:
     def _build_model(self) -> HiddenModel:
         model_cfg = self.config["model"]
         noise_config = dict(self.config.get("noise", {}) or {})
+        noise_config.setdefault("image_size", int(self.config["dataset"]["image_size"]))
         noise_config.setdefault("input_color_mode", self.color_mode)
         noise_config.setdefault("uv_offset", self.uv_offset)
         model = HiddenModel(

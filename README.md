@@ -11,6 +11,10 @@
 - 单图推理与批量推理
 - `YUV + UV offset` 训练链路与 RGB 可视化输出
 
+完整实验推进顺序可参考：
+
+- [EXPERIMENT_WORKFLOW.md](file:///D:/code/watermarking/HiDDeN/EXPERIMENT_WORKFLOW.md)
+
 ## 论文信息
 
 - 论文：`HiDDeN: Hiding Data With Deep Networks`
@@ -35,6 +39,8 @@ HiDDeN/
     noise_layers/         噪声层 / transmitter
     utils/                工具函数
   train.py                训练入口
+  train_stegalyzer.py     独立 secrecy / steganalyzer 训练入口
+  eval_stegalyzer.py      独立 secrecy / steganalyzer 评估入口
   infer.py                单图推理入口
   batch_infer.py          批量推理入口
 ```
@@ -134,7 +140,7 @@ python train.py --config configs/hidden_base.yaml
 
 - 默认使用 `PyTorch DataLoader` 在线读图
 - 已开启 `AMP` 混合精度训练
-- `checkpoint` 默认每 `5` 个 epoch 保存一次
+- `checkpoint` 保存频率由 `training.save_interval` 控制
 - 如果当前实验目录下存在旧 checkpoint，训练会自动恢复最新断点继续训练
 
 ### 手动指定断点恢复
@@ -186,6 +192,119 @@ python -m tensorboard.main --logdir run
 - `discr_encoded_loss`
 - `bitwise_error`
 
+## 实验脚本
+
+`exp/` 目录下提供了一组可直接运行的论文复现实验入口，每个脚本顶部都有中文注释，说明该实验在验证什么。
+
+当前提供的实验包括：
+
+- `exp/exp01_identity.py`
+- `exp/exp02_dropout.py`
+- `exp/exp03_crop.py`
+- `exp/exp04_cropout.py`
+- `exp/exp05_gaussian.py`
+- `exp/exp06_jpegu.py`
+- `exp/exp07_jpegq.py`
+- `exp/exp08_jpegn.py`
+- `exp/exp09_quantization.py`
+- `exp/exp10_resize.py`
+- `exp/exp11_payload_10.py`
+- `exp/exp12_payload_50.py`
+- `exp/exp13_payload_100.py`
+- `exp/exp14_no_adv.py`
+- `exp/exp15_with_adv.py`
+- `exp/exp16_jpegu_train.py`
+- `exp/exp17_jpegq_train.py`
+- `exp/exp18_jpegn_eval.py`
+- `exp/exp19_stegalyzer.py`
+
+运行示例：
+
+```bash
+python exp/exp01_identity.py
+python exp/exp06_jpegu.py --resume run/hidden_exp_identity/checkpoints/epoch_005.pt
+```
+
+这些脚本会在基础配置上自动改写：
+
+- `experiment.name`
+- `noise.transmission_noise_type`
+
+并支持通过参数覆盖：
+
+- `--resume`
+- `--epochs`
+- `--batch-size`
+- `--learning-rate`
+- `--message-length`
+- `--adversary-gradient-scale`
+- `--device`
+
+### Payload / BPP 扫描
+
+如果你要复现论文里的 capacity 维度，可以直接跑下面几组 payload 扫描脚本：
+
+```bash
+python exp/exp11_payload_10.py
+python exp/exp12_payload_50.py
+python exp/exp13_payload_100.py
+```
+
+这几组实验当前默认都使用 `identity` transmitter，便于先聚焦容量变化本身。
+
+推荐流程：
+
+1. 先分别训练不同 payload
+2. 对每个实验运行 `eval.py`
+3. 再运行 `summarize_results.py --split val --sort-by split,bpp,label`
+
+这样就可以直接得到按 `BPP` 排序的容量对照表。
+
+### Adversarial training 消融
+
+如果你要复现论文里“对抗训练是否改善视觉质量”的结论，可以直接跑下面两组脚本：
+
+```bash
+python exp/exp14_no_adv.py
+python exp/exp15_with_adv.py
+```
+
+推荐流程：
+
+1. 用相同训练轮数分别跑 `no_adv` 和 `with_adv`
+2. 分别运行 `eval.py`
+3. 再运行 `summarize_results.py --split val --sort-by split,adversary_gradient_scale,label`
+
+这样就可以直接对比：
+
+- `PSNR`
+- `message_BER`
+- `message_NC`
+- `Detection_Accuracy`
+
+### JPEG 近似训练 vs 真实 JPEG 测试
+
+如果你要复现论文里“JPEG 不可导，但可以用近似训练，再用真实 JPEG 测试”的路线，可以用下面这组脚本：
+
+```bash
+python exp/exp16_jpegu_train.py
+python exp/exp17_jpegq_train.py
+python exp/exp18_jpegn_eval.py --config configs/hidden_base.yaml --checkpoint run/hidden_exp_jpegu_train/checkpoints/epoch_010.pt
+```
+
+推荐流程：
+
+1. 先用 `exp16_jpegu_train.py` 或 `exp17_jpegq_train.py` 训练
+2. 再用 `exp18_jpegn_eval.py` 在真实 `jpegn` 路径下评估
+3. 最后运行 `summarize_results.py --split val --sort-by split,eval_noise_type,label`
+
+这样就可以把：
+
+- 近似训练结果
+- 真实 JPEG 测试结果
+
+放到一张表里对照。
+
 ## 推理
 
 ### 单图推理
@@ -232,6 +351,219 @@ python batch_infer.py --config configs/hidden_base.yaml --input-dir dataset/trai
 - 原图 / 水印图 / 差分图拼接预览
 - 输入消息与解码消息的 JSON 结果
 
+## 评估
+
+项目根目录新增了 [eval.py](file:///D:/code/watermarking/HiDDeN/eval.py)，用于按原版 `tester.lua` 风格评估当前 checkpoint。
+
+示例：
+
+```bash
+python eval.py --config configs/hidden_base.yaml
+python eval.py --config configs/hidden_base.yaml --checkpoint run/hidden_lua_aligned/checkpoints/epoch_001.pt
+python eval.py --config configs/hidden_base.yaml --split train --limit 512
+python eval.py --config configs/hidden_base.yaml --checkpoint run/hidden_exp_jpegu_train/checkpoints/epoch_010.pt --noise-type jpegn
+```
+
+`eval.py` 当前输出的核心指标包括：
+
+- `BPP`
+- `loss`
+- `PSNR`
+- `rel_image_distortion`
+- `image_diff_mean`
+- `image_diff_max`
+- `image_diff_var`
+- `image_diff_L2`
+- `image_PSNR_Y`
+- `rel_message_distortion`
+- `message_diff_mean`
+- `message_diff_max`
+- `message_diff_var`
+- `message_diff_L2`
+- `Bit_Accuracy`
+- `message_BER`
+- `message_NC`
+- `Detection_Accuracy`
+- `Detection_Error`
+- `adv_loss`
+- `adv_TP`
+- `adv_TN`
+
+同时还会输出原版 `confusion.lua` 风格的：
+
+- `message_confusion`
+- `image_confusion`
+
+评估结果默认保存到：
+
+```text
+run/<experiment_name>/evaluation/<split>_metrics.json
+```
+
+## 独立 Stegalyzer
+
+如果你不想复用主训练里的 discriminator，而是要补论文里更接近 secrecy / steganalysis 口径的独立检测器，可以直接使用新增的 [train_stegalyzer.py](file:///D:/code/watermarking/HiDDeN/train_stegalyzer.py) 和 [eval_stegalyzer.py](file:///D:/code/watermarking/HiDDeN/eval_stegalyzer.py)。
+
+这条流程会：
+
+- 冻结已经训练好的 watermark 模型
+- 用 cover image 在线生成对应的 stego image
+- 单独训练一个二分类检测器，而不是复用主模型里的 adversary
+- 单独输出 `Detection_Accuracy / Detection_Error`
+
+### 训练独立检测器
+
+```bash
+python train_stegalyzer.py --config configs/hidden_base.yaml --watermark-checkpoint run/hidden_lua_aligned/checkpoints/epoch_001.pt
+python train_stegalyzer.py --config configs/hidden_base.yaml --name secrecy_encoded --epochs 20
+python train_stegalyzer.py --config configs/hidden_base.yaml --image-kind noised
+```
+
+如果你想和前面的 `exp/exp01~exp18` 一样，从 `exp/` 目录直接启动，也可以使用：
+
+```bash
+python exp/exp19_stegalyzer.py --watermark-checkpoint run/hidden_lua_aligned/checkpoints/epoch_001.pt
+```
+
+常用参数：
+
+- `--watermark-checkpoint`：指定已经训练好的主模型权重
+- `--name`：独立 stegalyzer 实验名
+- `--image-kind encoded|noised`：正类使用编码图还是经过 noiser 的图
+- `--feature-depth` / `--convolutions`：覆盖检测器结构，默认沿用主模型 adversary 配置
+- `--train-limit` / `--val-limit`：只用一部分图片快速跑 secrecy 实验
+
+训练输出默认写入：
+
+```text
+run/<experiment_name>/stegalyzer/<name>/
+  logs/
+  checkpoints/
+  samples/
+  evaluation/
+  metadata.json
+```
+
+其中 `metadata.json` 会记录 watermark checkpoint、检测器结构和 `image_kind`，便于后续评估复用。
+
+### 评估独立检测器
+
+```bash
+python eval_stegalyzer.py --config configs/hidden_base.yaml --name independent_stegalyzer
+python eval_stegalyzer.py --config configs/hidden_base.yaml --name secrecy_encoded --split train
+python eval_stegalyzer.py --config configs/hidden_base.yaml --checkpoint run/hidden_lua_aligned/stegalyzer/independent_stegalyzer/checkpoints/epoch_010.pt
+```
+
+`eval_stegalyzer.py` 会输出：
+
+- `Detection_Accuracy`
+- `Detection_Error`
+- `cover_TN`
+- `stego_TP`
+
+默认结果文件为：
+
+```text
+run/<experiment_name>/stegalyzer/<name>/evaluation/<split>_metrics.json
+```
+
+这部分结果和主 watermark `eval.py` 的鲁棒性指标分开存放，方便单独汇报 secrecy。
+
+### 汇总 secrecy 结果
+
+如果你已经跑了多个独立 stegalyzer 实验，可以使用新增的 [summarize_secrecy_results.py](file:///D:/code/watermarking/HiDDeN/summarize_secrecy_results.py) 单独汇总 secrecy 表，而不是和 watermarking 指标混在一起。
+
+```bash
+python summarize_secrecy_results.py
+python summarize_secrecy_results.py --split val
+python summarize_secrecy_results.py --output-md run/summary/secrecy_table.md --output-csv run/summary/secrecy_table.csv
+```
+
+默认扫描路径：
+
+```text
+run/*/stegalyzer/*/evaluation/*_metrics.json
+```
+
+默认输出：
+
+```text
+run/summary/secrecy_table.md
+run/summary/secrecy_table.csv
+```
+
+默认列包括：
+
+- `watermark_experiment`
+- `stegalyzer_name`
+- `split`
+- `image_kind`
+- `message_length`
+- `image_size`
+- `Detection_Accuracy`
+- `Detection_Error`
+- `cover_TN`
+- `stego_TP`
+
+## 结果汇总
+
+项目根目录新增了 [summarize_results.py](file:///D:/code/watermarking/HiDDeN/summarize_results.py)，用于自动扫描多个实验目录下的评估结果，并生成论文风格的 Markdown/CSV 汇总表。
+
+示例：
+
+```bash
+python summarize_results.py
+python summarize_results.py --split val
+python summarize_results.py --split val --sort-by split,bpp,label
+python summarize_results.py --output-md run/summary/robustness_table.md --output-csv run/summary/robustness_table.csv
+```
+
+默认会扫描：
+
+```text
+run/*/evaluation/*_metrics.json
+```
+
+默认输出：
+
+```text
+run/summary/robustness_table.md
+run/summary/robustness_table.csv
+```
+
+当前汇总表默认包含：
+
+- `experiment`
+- `label`
+- `split`
+- `eval_noise_type`
+- `message_length`
+- `image_size`
+- `adversary_gradient_scale`
+- `BPP`
+- `PSNR`
+- `image_PSNR_Y`
+- `Bit_Accuracy`
+- `message_BER`
+- `message_NC`
+- `Detection_Accuracy`
+- `Detection_Error`
+- `checkpoint`
+
+其中 `--sort-by split,bpp,label` 适合查看 payload / BPP 扫描结果，常见可选字段有：
+
+- `experiment`
+- `label`
+- `split`
+- `eval_noise_type`
+- `message_length`
+- `image_size`
+- `adversary_gradient_scale`
+- `bpp`
+- `psnr`
+- `ber`
+- `nc`
+
 ## 噪声层说明
 
 当前项目支持以下 `transmission_noise_type`：
@@ -247,6 +579,8 @@ python batch_infer.py --config configs/hidden_base.yaml --input-dir dataset/trai
 - `jpegu`
 - `jpegq`
 - `jpegq+`
+- `combined`
+- `concatenated`
 
 其中：
 
@@ -258,6 +592,41 @@ python batch_infer.py --config configs/hidden_base.yaml --input-dir dataset/trai
 - `jpegn`：实际 JPEG 压缩路径，最慢
 - `jpegu`：更接近作者 `DCT_layer.lua` 的 Y/UV 分通道 DCT 掩码
 - `jpegq / jpegq+`：基于量化矩阵概率的频域 dropout
+- `combined`：按固定顺序轮换多种 transmitter，接近 Lua `CombinedTransmitter`
+- `concatenated`：把两个 transmitter 串联后依次作用，接近 Lua `ConcatenatedTransmitter`
+
+`combined` 示例：
+
+```yaml
+noise:
+  transmission_noise_type: combined
+  transmission_recipe: all_noise
+```
+
+当前支持的 `combined` recipe 包括：
+
+- `all_noise`
+- `crop_drop`
+- `jpeg_combined`
+- `gaussian_combined`
+- `crop+drop`
+- `resize`
+
+`concatenated` 示例：
+
+```yaml
+noise:
+  transmission_noise_type: concatenated
+  transmission_recipe: dropout0.8_jpegn
+```
+
+当前支持的 `concatenated` 基础片段包括：
+
+- `dropout0.8`
+- `cropout0.8`
+- `crop0.8`
+- `gaussian2`
+- `jpegn`
 
 建议训练顺序：
 

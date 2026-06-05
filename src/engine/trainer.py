@@ -34,6 +34,7 @@ class Trainer:
         self.global_val_step = 0
         self.start_epoch = 1
         self.use_amp = bool(config["training"].get("use_amp", True)) and self.device.type == "cuda"
+        self.eval_message_seed = int(config["experiment"]["seed"]) + 10_000
 
         experiment_name = config["experiment"]["name"]
         run_root = Path(config["paths"]["run_root"])
@@ -59,6 +60,9 @@ class Trainer:
             weight_decay=float(config["training"]["weight_decay"]),
         )
         self.scaler = GradScaler(device="cuda", enabled=self.use_amp)
+        self.best_checkpoint_path = self.checkpoint_dir / "best.pt"
+        self.best_metric_name = "message_BER"
+        self.best_metric_value = self._load_existing_best_metric()
 
     def _build_device(self) -> torch.device:
         requested_device = str(self.config["experiment"].get("device", "cuda"))
@@ -167,8 +171,12 @@ class Trainer:
         )
         return model.to(self.device)
 
-    def _sample_messages(self, batch_size: int) -> Tensor:
-        return torch.randint(0, 2, (batch_size, self.message_length), device=self.device).float()
+    def _sample_messages(self, batch_size: int, step: int, training: bool) -> Tensor:
+        if training:
+            return torch.randint(0, 2, (batch_size, self.message_length), device=self.device).float()
+        generator = torch.Generator()
+        generator.manual_seed(self.eval_message_seed + step)
+        return torch.randint(0, 2, (batch_size, self.message_length), generator=generator).to(self.device).float()
 
     def _compute_generator_losses(
         self,
@@ -196,6 +204,7 @@ class Trainer:
             "message_loss": message_loss.detach(),
             "adversarial_loss": adversarial_loss.detach(),
             "bitwise_error": torch.tensor(bitwise_error, device=self.device),
+            "message_BER": torch.tensor(bitwise_error, device=self.device),
         }
         return total_loss, metrics
 
@@ -237,6 +246,8 @@ class Trainer:
                     metrics={"train": train_metrics, "val": val_metrics},
                 )
 
+            self._maybe_save_best_checkpoint(epoch, train_metrics, val_metrics)
+
         self.writer.close()
 
     def resume_from_checkpoint(self, checkpoint_path: str | Path) -> dict[str, Any]:
@@ -272,17 +283,18 @@ class Trainer:
             "discr_cover_loss": 0.0,
             "discr_encoded_loss": 0.0,
             "bitwise_error": 0.0,
+            "message_BER": 0.0,
         }
 
         progress = tqdm(loader, desc=f"{mode} epoch {epoch}", leave=False)
         for step, images in enumerate(progress, start=1):
             images = images.to(self.device, non_blocking=True)
-            messages = self._sample_messages(images.size(0))
+            messages = self._sample_messages(images.size(0), step=step, training=training)
 
             if training:
                 self.optimizer_discriminator.zero_grad(set_to_none=True)
                 with self._autocast_context():
-                    encoded_images, noised_images, decoded_messages = self.model(images, messages)
+                    encoded_images = self.model.encoder(images, messages)
                     discr_cover_loss, discr_encoded_loss = self._compute_discriminator_losses(images, encoded_images)
                     discriminator_total = discr_cover_loss + discr_encoded_loss
                 self.scaler.scale(discriminator_total).backward()
@@ -300,6 +312,7 @@ class Trainer:
                 self.scaler.scale(total_loss).backward()
                 self.scaler.step(self.optimizer_enc_dec)
                 self.scaler.update()
+                self.model.noiser.advance_selection()
             else:
                 with torch.no_grad():
                     with self._autocast_context():
@@ -346,6 +359,39 @@ class Trainer:
 
         averages = {name: value / len(loader) for name, value in meters.items()}
         return averages
+
+    def _load_existing_best_metric(self) -> float:
+        if not self.best_checkpoint_path.exists():
+            return float("inf")
+        checkpoint = torch.load(self.best_checkpoint_path, map_location="cpu")
+        val_metrics = dict(checkpoint.get("metrics", {}).get("val", {}) or {})
+        try:
+            return float(val_metrics[self.best_metric_name])
+        except (KeyError, TypeError, ValueError):
+            return float("inf")
+
+    def _maybe_save_best_checkpoint(self, epoch: int, train_metrics: dict[str, float], val_metrics: dict[str, float]) -> None:
+        current_metric = float(val_metrics.get(self.best_metric_name, float("inf")))
+        if current_metric >= self.best_metric_value:
+            return
+        self.best_metric_value = current_metric
+        save_checkpoint(
+            checkpoint_dir=self.checkpoint_dir,
+            model=self.model,
+            optimizer={
+                "encoder_decoder": self.optimizer_enc_dec,
+                "discriminator": self.optimizer_discriminator,
+            },
+            epoch=epoch,
+            metrics={
+                "train": train_metrics,
+                "val": val_metrics,
+                "best_metric_name": self.best_metric_name,
+                "best_metric_value": current_metric,
+            },
+            filename="best.pt",
+        )
+        print(f"已更新 best checkpoint: {self.best_checkpoint_path} ({self.best_metric_name}={current_metric:.6f})")
 
     def _save_preview(self, epoch: int, mode: str, images: Tensor, watermarked: Tensor) -> None:
         preview = torch.cat(

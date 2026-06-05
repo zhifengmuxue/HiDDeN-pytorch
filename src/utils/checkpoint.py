@@ -14,10 +14,11 @@ def save_checkpoint(
     optimizer: Optimizer | dict[str, Optimizer],
     epoch: int,
     metrics: dict[str, Any],
+    filename: str = "",
 ) -> Path:
     checkpoint_dir = Path(checkpoint_dir)
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = checkpoint_dir / f"epoch_{epoch:03d}.pt"
+    checkpoint_path = checkpoint_dir / (filename or f"epoch_{epoch:03d}.pt")
     if isinstance(optimizer, dict):
         optimizer_state = {name: instance.state_dict() for name, instance in optimizer.items()}
     else:
@@ -69,3 +70,18 @@ def find_latest_checkpoint(checkpoint_dir: str | Path) -> Path | None:
     if not checkpoints:
         return None
     return checkpoints[-1]
+
+
+def find_best_checkpoint(checkpoint_dir: str | Path) -> Path | None:
+    checkpoint_dir = Path(checkpoint_dir)
+    checkpoint_path = checkpoint_dir / "best.pt"
+    if checkpoint_path.exists():
+        return checkpoint_path
+    return None
+
+
+def find_preferred_checkpoint(checkpoint_dir: str | Path) -> Path | None:
+    best_checkpoint = find_best_checkpoint(checkpoint_dir)
+    if best_checkpoint is not None:
+        return best_checkpoint
+    return find_latest_checkpoint(checkpoint_dir)

@@ -30,9 +30,9 @@ model:
 
 noise:
   transmission_noise_type: identity
-  transmission_dropout: 0.4
-  transmission_cropout: 0.4
-  transmission_crop_size: 0.5
+  transmission_dropout: 0.3
+  transmission_cropout: 0.3
+  transmission_crop_size: 0.035
   transmission_gaussian_sigma: 2.0
   transmission_jpeg_quality: 50
   transmission_jpeg_cutoff: 5
@@ -51,6 +51,6 @@ training:
   save_interval: 1
 
 loss:
-  encoder_weight: 1.0
+  encoder_weight: 0.7
   decoder_weight: 1.0
-  adversary_gradient_scale: 0.1
+  adversary_gradient_scale: 0.001

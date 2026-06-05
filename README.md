@@ -11,10 +11,6 @@
 - 单图推理与批量推理
 - `YUV + UV offset` 训练链路与 RGB 可视化输出
 
-完整实验推进顺序可参考：
-
-- [EXPERIMENT_WORKFLOW.md](file:///D:/code/watermarking/HiDDeN/EXPERIMENT_WORKFLOW.md)
-
 ## 论文信息
 
 - 论文：`HiDDeN: Hiding Data With Deep Networks`
@@ -159,6 +155,20 @@ run/<experiment_name>/
   checkpoints/            模型权重
   samples/                每轮样例图
 ```
+
+其中：
+
+- `epoch_XXX.pt`：按保存间隔保留的周期 checkpoint
+- `best.pt`：当前验证集最优 checkpoint，默认按 `message_BER` 最低保存
+
+主模型 `best.pt` 的具体规则：
+
+- 比较对象是每个 epoch 结束后的验证集结果
+- 选择指标是 `message_BER`
+- 规则是越低越好，谁的 `message_BER` 更低就覆盖 `checkpoints/best.pt`
+- 如果目录里已经有旧的 `best.pt`，恢复训练后会继续沿用这个 best 基线比较，不会重新从头计算
+- `train.py` 自动续训时仍默认接着最新的 `epoch_XXX.pt`，不会默认从 `best.pt` 续训
+- `eval.py` / `infer.py` / `batch_infer.py` 在不手动传 `--checkpoint` 时，会默认优先使用 `best.pt`，如果不存在再退回最新的 `epoch_XXX.pt`
 
 ## TensorBoard 监控
 
@@ -375,6 +385,8 @@ python eval.py --config configs/hidden_base.yaml --checkpoint run/hidden_exp_jpe
 - `image_diff_var`
 - `image_diff_L2`
 - `image_PSNR_Y`
+- `image_PSNR_U`
+- `image_PSNR_V`
 - `rel_message_distortion`
 - `message_diff_mean`
 - `message_diff_max`
@@ -388,6 +400,8 @@ python eval.py --config configs/hidden_base.yaml --checkpoint run/hidden_exp_jpe
 - `adv_loss`
 - `adv_TP`
 - `adv_TN`
+
+其中 `PSNR` 当前与 `image_PSNR_Y` 一致，表示亮度通道的 `PSNR-Y`；如果使用默认 `yuv` 配置，还会额外输出 `image_PSNR_U` 和 `image_PSNR_V`。
 
 同时还会输出原版 `confusion.lua` 风格的：
 
@@ -445,6 +459,17 @@ run/<experiment_name>/stegalyzer/<name>/
 ```
 
 其中 `metadata.json` 会记录 watermark checkpoint、检测器结构和 `image_kind`，便于后续评估复用。
+`checkpoints/best.pt` 默认按 `Detection_Error` 最低保存。
+
+独立 stegalyzer `best.pt` 的具体规则：
+
+- 比较对象是每个 epoch 结束后的验证集 secrecy 结果
+- 选择指标是 `Detection_Error`
+- 规则是越低越好，谁的 `Detection_Error` 更低就覆盖 `checkpoints/best.pt`
+- 如果目录里已经有旧的 `best.pt`，恢复训练后会继续沿用这个 best 基线比较
+- `train_stegalyzer.py` 自动续训时仍默认接着最新的 `epoch_XXX.pt`
+- `eval_stegalyzer.py` 在不手动传 `--checkpoint` 时，会默认优先使用 stegalyzer 的 `best.pt`，如果不存在再退回最新的 `epoch_XXX.pt`
+- 如果不手动传 `--watermark-checkpoint`，独立 stegalyzer 默认也会优先加载主 watermark 模型的 `best.pt`
 
 ### 评估独立检测器
 

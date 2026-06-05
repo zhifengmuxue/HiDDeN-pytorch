@@ -20,7 +20,7 @@ from src.engine.stegalyzer import (
     load_stegalyzer_metadata,
     resolve_watermark_checkpoint,
 )
-from src.utils import find_latest_checkpoint, load_checkpoint
+from src.utils import find_preferred_checkpoint, load_checkpoint
 
 
 def parse_args() -> argparse.Namespace:
@@ -57,10 +57,10 @@ def main() -> None:
 
     stegalyzer_checkpoint = args.checkpoint
     if not stegalyzer_checkpoint:
-        latest_checkpoint = find_latest_checkpoint(root_dir / "checkpoints")
-        if latest_checkpoint is None:
+        resolved_checkpoint = find_preferred_checkpoint(root_dir / "checkpoints")
+        if resolved_checkpoint is None:
             raise FileNotFoundError("未找到 stegalyzer checkpoint，请先训练或手动传入 --checkpoint。")
-        stegalyzer_checkpoint = str(latest_checkpoint)
+        stegalyzer_checkpoint = str(resolved_checkpoint)
 
     device = build_device(config)
     batch_size = args.batch_size or int(metadata.get("batch_size", config["training"]["batch_size"]))

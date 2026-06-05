@@ -8,3 +8,7 @@ __pycache__/*
 .DS_Store
 *.pdf
 HiDDeN_LUA
+EXPERIMENT_LOG.md
+hidden_paper_source
+LOG.md
+WORKFLOW.md

@@ -14,7 +14,7 @@ from torchvision.utils import save_image
 
 from infer import build_device, build_message_tensor, build_model, build_output_dir, load_image
 from src.config import load_config
-from src.utils import find_latest_checkpoint, load_checkpoint, model_to_display
+from src.utils import find_preferred_checkpoint, load_checkpoint, model_to_display
 
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
@@ -35,10 +35,10 @@ def parse_args() -> argparse.Namespace:
 def resolve_checkpoint_path(config: dict, checkpoint_path: str) -> str:
     if checkpoint_path:
         return checkpoint_path
-    latest_checkpoint = find_latest_checkpoint(Path(config["paths"]["run_root"]) / config["experiment"]["name"] / "checkpoints")
-    if latest_checkpoint is None:
+    resolved_checkpoint = find_preferred_checkpoint(Path(config["paths"]["run_root"]) / config["experiment"]["name"] / "checkpoints")
+    if resolved_checkpoint is None:
         raise FileNotFoundError("未找到可用 checkpoint，请先训练模型或手动传入 --checkpoint。")
-    return str(latest_checkpoint)
+    return str(resolved_checkpoint)
 
 
 def collect_images(input_dir: str | Path, pattern: str, limit: int) -> list[Path]:

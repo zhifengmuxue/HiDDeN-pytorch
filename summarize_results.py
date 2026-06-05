@@ -23,6 +23,8 @@ DEFAULT_COLUMNS = [
     "BPP",
     "PSNR",
     "image_PSNR_Y",
+    "image_PSNR_U",
+    "image_PSNR_V",
     "Bit_Accuracy",
     "message_BER",
     "message_NC",

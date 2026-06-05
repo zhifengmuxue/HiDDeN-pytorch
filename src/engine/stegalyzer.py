@@ -18,7 +18,7 @@ from tqdm import tqdm
 from infer import build_device, build_model
 from src.datasets import ImageFolderDataset, collect_image_paths
 from src.models import HiddenDiscriminator, HiddenModel
-from src.utils import find_latest_checkpoint, load_checkpoint, model_to_display, save_checkpoint, seed_everything
+from src.utils import find_preferred_checkpoint, load_checkpoint, model_to_display, save_checkpoint, seed_everything
 
 
 COVER_LABEL = 0
@@ -28,10 +28,10 @@ STEGO_LABEL = 1
 def resolve_watermark_checkpoint(config: dict[str, Any], checkpoint_path: str) -> str:
     if checkpoint_path:
         return checkpoint_path
-    latest_checkpoint = find_latest_checkpoint(Path(config["paths"]["run_root"]) / config["experiment"]["name"] / "checkpoints")
-    if latest_checkpoint is None:
+    resolved_checkpoint = find_preferred_checkpoint(Path(config["paths"]["run_root"]) / config["experiment"]["name"] / "checkpoints")
+    if resolved_checkpoint is None:
         raise FileNotFoundError("未找到 watermark checkpoint，请先训练主模型或手动传入 --watermark-checkpoint。")
-    return str(latest_checkpoint)
+    return str(resolved_checkpoint)
 
 
 def build_stegalyzer_root(config: dict[str, Any], name: str) -> Path:
@@ -121,7 +121,13 @@ def build_cover_dataloader(
     return DataLoader(dataset, **loader_kwargs)
 
 
-def build_message_batch(message: str, batch_size: int, message_length: int, device: torch.device) -> Tensor:
+def build_message_batch(
+    message: str,
+    batch_size: int,
+    message_length: int,
+    device: torch.device,
+    seed: int | None = None,
+) -> Tensor:
     if message:
         if any(bit not in {"0", "1"} for bit in message):
             raise ValueError("消息只能包含 0 和 1。")
@@ -129,7 +135,11 @@ def build_message_batch(message: str, batch_size: int, message_length: int, devi
             raise ValueError(f"消息长度必须等于 {message_length}。")
         values = torch.tensor([float(bit) for bit in message], dtype=torch.float32, device=device)
         return values.unsqueeze(0).repeat(batch_size, 1)
-    return torch.randint(0, 2, (batch_size, message_length), device=device).float()
+    if seed is None:
+        return torch.randint(0, 2, (batch_size, message_length), device=device).float()
+    generator = torch.Generator()
+    generator.manual_seed(seed)
+    return torch.randint(0, 2, (batch_size, message_length), generator=generator).to(device).float()
 
 
 def build_stegalyzer_model(
@@ -228,6 +238,7 @@ def evaluate_stegalyzer(
     fixed_message: str = "",
 ) -> dict[str, float]:
     stegalyzer.eval()
+    eval_message_seed = 20_000 + message_length
     meters = {
         "loss": 0.0,
         "Detection_Accuracy": 0.0,
@@ -237,9 +248,9 @@ def evaluate_stegalyzer(
     }
     progress = tqdm(loader, desc="stegalyzer eval", leave=False)
     with torch.no_grad():
-        for images in progress:
+        for step, images in enumerate(progress, start=1):
             images = images.to(device, non_blocking=True)
-            messages = build_message_batch(fixed_message, images.size(0), message_length, device)
+            messages = build_message_batch(fixed_message, images.size(0), message_length, device, eval_message_seed + step)
             stego_images = generate_stego_images(watermark_model, images, messages, image_kind)
             batch, labels = build_detection_batch(images, stego_images)
             logits = stegalyzer(batch)
@@ -283,6 +294,7 @@ class StegalyzerTrainer:
         self.start_epoch = 1
         self.global_train_step = 0
         self.global_val_step = 0
+        self.eval_message_seed = int(config["experiment"]["seed"]) + 20_000
 
         run_name = name.strip() or "independent_stegalyzer"
         self.root_dir = build_stegalyzer_root(config, run_name)
@@ -321,6 +333,9 @@ class StegalyzerTrainer:
         )
         self.scaler = GradScaler(device="cuda", enabled=self.use_amp)
         self.writer = SummaryWriter(log_dir=str(self.log_dir))
+        self.best_checkpoint_path = self.checkpoint_dir / "best.pt"
+        self.best_metric_name = "Detection_Error"
+        self.best_metric_value = self._load_existing_best_metric()
 
         metadata = {
             "watermark_experiment": str(config["experiment"]["name"]),
@@ -372,6 +387,8 @@ class StegalyzerTrainer:
                     },
                 )
 
+            self._maybe_save_best_checkpoint(epoch, train_metrics, val_metrics)
+
         self.writer.close()
 
     def _autocast_context(self) -> Any:
@@ -409,7 +426,14 @@ class StegalyzerTrainer:
         progress = tqdm(loader, desc=f"stegalyzer {mode} epoch {epoch}", leave=False)
         for step, images in enumerate(progress, start=1):
             images = images.to(self.device, non_blocking=True)
-            messages = build_message_batch(self.fixed_message, images.size(0), self.message_length, self.device)
+            message_seed = None if training else self.eval_message_seed + step
+            messages = build_message_batch(
+                self.fixed_message,
+                images.size(0),
+                self.message_length,
+                self.device,
+                seed=message_seed,
+            )
             stego_images = generate_stego_images(self.watermark_model, images, messages, self.image_kind)
             batch, labels = build_detection_batch(images, stego_images)
 
@@ -421,6 +445,8 @@ class StegalyzerTrainer:
                 self.scaler.scale(metrics["loss"]).backward()
                 self.scaler.step(self.optimizer)
                 self.scaler.update()
+                if self.image_kind == "noised":
+                    self.watermark_model.noiser.advance_selection()
             else:
                 with torch.no_grad():
                     with self._autocast_context():
@@ -448,3 +474,35 @@ class StegalyzerTrainer:
             )
 
         return {name: value / len(loader) for name, value in meters.items()}
+
+    def _load_existing_best_metric(self) -> float:
+        if not self.best_checkpoint_path.exists():
+            return float("inf")
+        checkpoint = torch.load(self.best_checkpoint_path, map_location="cpu")
+        val_metrics = dict(checkpoint.get("metrics", {}).get("val", {}) or {})
+        try:
+            return float(val_metrics[self.best_metric_name])
+        except (KeyError, TypeError, ValueError):
+            return float("inf")
+
+    def _maybe_save_best_checkpoint(self, epoch: int, train_metrics: dict[str, float], val_metrics: dict[str, float]) -> None:
+        current_metric = float(val_metrics.get(self.best_metric_name, float("inf")))
+        if current_metric >= self.best_metric_value:
+            return
+        self.best_metric_value = current_metric
+        save_checkpoint(
+            checkpoint_dir=self.checkpoint_dir,
+            model=self.model,
+            optimizer=self.optimizer,
+            epoch=epoch,
+            metrics={
+                "train": train_metrics,
+                "val": val_metrics,
+                "watermark_checkpoint": self.watermark_checkpoint,
+                "image_kind": self.image_kind,
+                "best_metric_name": self.best_metric_name,
+                "best_metric_value": current_metric,
+            },
+            filename="best.pt",
+        )
+        print(f"已更新 stegalyzer best checkpoint: {self.best_checkpoint_path} ({self.best_metric_name}={current_metric:.6f})")

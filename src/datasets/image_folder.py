@@ -27,6 +27,8 @@ class ImageFolderDataset(Dataset[Tensor]):
         image_paths: Sequence[Path] | None = None,
         color_mode: str = "rgb",
         uv_offset: float = 0.5,
+        multi_scale: bool = False,
+        max_short_side: int = 512,
     ) -> None:
         self.root = Path(root)
         self.image_paths = list(image_paths) if image_paths is not None else collect_image_paths(self.root)
@@ -35,12 +37,22 @@ class ImageFolderDataset(Dataset[Tensor]):
         self.color_mode = color_mode.lower()
         self.uv_offset = uv_offset
 
-        self.transform = transforms.Compose(
-            [
-                transforms.Resize((image_size, image_size)),
-                transforms.ToTensor(),
-            ]
-        )
+        if multi_scale:
+            # 多尺度训练：按短边 cap 到 max_short_side（保持宽高比），
+            # 最终目标尺寸由 collate_fn 在每个 batch 随机决定。
+            self.transform = transforms.Compose(
+                [
+                    transforms.Resize(max_short_side),
+                    transforms.ToTensor(),
+                ]
+            )
+        else:
+            self.transform = transforms.Compose(
+                [
+                    transforms.Resize((image_size, image_size)),
+                    transforms.ToTensor(),
+                ]
+            )
 
     def __len__(self) -> int:
         return len(self.image_paths)

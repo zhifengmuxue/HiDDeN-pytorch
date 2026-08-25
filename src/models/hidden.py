@@ -33,14 +33,12 @@ class ConvBNRelu(nn.Module):
 class HiddenEncoder(nn.Module):
     def __init__(
         self,
-        image_size: int,
         message_length: int,
         encoder_feature_depth: int,
         encoder_pre_message_convolutions: int,
         encoder_post_message_convolutions: int,
     ) -> None:
         super().__init__()
-        self.image_size = image_size
         self.message_length = message_length
         self.image_channels = 3
 
@@ -59,7 +57,7 @@ class HiddenEncoder(nn.Module):
 
     def forward(self, image: Tensor, message: Tensor) -> Tensor:
         expanded_message = message.unsqueeze(-1).unsqueeze(-1)
-        expanded_message = expanded_message.expand(-1, -1, self.image_size, self.image_size)
+        expanded_message = expanded_message.expand(-1, -1, image.shape[2], image.shape[3])
         encoded_features = self.pre_message_conv(image)
         encoded_features = torch.cat([encoded_features, expanded_message], dim=1)
         encoded_features = self.post_message_conv(encoded_features)
@@ -103,7 +101,6 @@ class HiddenDiscriminator(nn.Module):
 class HiddenModel(nn.Module):
     def __init__(
         self,
-        image_size: int,
         message_length: int,
         encoder_feature_depth: int,
         encoder_pre_message_convolutions: int,
@@ -116,7 +113,6 @@ class HiddenModel(nn.Module):
     ) -> None:
         super().__init__()
         self.encoder = HiddenEncoder(
-            image_size=image_size,
             message_length=message_length,
             encoder_feature_depth=encoder_feature_depth,
             encoder_pre_message_convolutions=encoder_pre_message_convolutions,

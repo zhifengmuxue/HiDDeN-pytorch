@@ -20,19 +20,12 @@ class Noiser(nn.Module):
         super().__init__()
         self.noise_layers = nn.ModuleList(list(noise_layers))
         self.selection_mode = selection_mode
-        self.current_index = 0
-
-    def advance_selection(self) -> None:
-        if self.selection_mode == "round_robin" and self.noise_layers:
-            self.current_index = (self.current_index + 1) % len(self.noise_layers)
 
     def forward(self, encoded_image: Tensor, cover_image: Tensor) -> Tensor:
         if not self.noise_layers:
             return encoded_image
         if self.selection_mode == "random":
             selected_layer = random.choice(list(self.noise_layers))
-        elif self.selection_mode == "round_robin":
-            selected_layer = self.noise_layers[self.current_index]
         else:
             selected_layer = self.noise_layers[0]
         return selected_layer(encoded_image, cover_image)
@@ -233,7 +226,7 @@ def build_noiser(config: dict[str, Any] | None) -> Noiser:
         if transmission_noise_type == "combined":
             recipe_configs = _build_combined_recipe(recipe_name or "all_noise", config)
             layers = [_build_noise_layer(str(layer_config["transmission_noise_type"]), layer_config) for layer_config in recipe_configs]
-            return Noiser(layers, selection_mode="round_robin")
+            return Noiser(layers, selection_mode="random")
         if transmission_noise_type == "concatenated":
             recipe_configs = _build_concatenated_recipe(recipe_name, config)
             return Noiser(

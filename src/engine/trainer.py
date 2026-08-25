@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import random
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,45 @@ from src.models import HiddenModel
 from src.utils import load_checkpoint, model_to_display, save_checkpoint, seed_everything
 
 
+def _sample_target_size(
+    short_sides: list[int],
+    ratios: list[tuple[int, int]],
+    max_long_side: int,
+) -> tuple[int, int]:
+    short_side = random.choice(short_sides)
+    ratio_w, ratio_h = random.choice(ratios)
+    if ratio_w >= ratio_h:
+        height, width = short_side, int(round(short_side * ratio_w / ratio_h))
+    else:
+        width, height = short_side, int(round(short_side * ratio_h / ratio_w))
+    if max(height, width) > max_long_side:
+        scale = max_long_side / max(height, width)
+        height, width = int(round(height * scale)), int(round(width * scale))
+    return height, width
+
+
+def _multi_scale_collate(
+    batch: list[Tensor],
+    short_sides: list[int],
+    ratios: list[tuple[int, int]],
+    max_long_side: int,
+) -> Tensor:
+    height, width = _sample_target_size(short_sides, ratios, max_long_side)
+    resized = [
+        F.interpolate(image.unsqueeze(0), size=(height, width), mode="bilinear", align_corners=False).squeeze(0)
+        for image in batch
+    ]
+    return torch.stack(resized)
+
+
+def _make_multi_scale_collate(
+    short_sides: list[int],
+    ratios: list[tuple[int, int]],
+    max_long_side: int,
+):
+    return functools.partial(_multi_scale_collate, short_sides=short_sides, ratios=ratios, max_long_side=max_long_side)
+
+
 class Trainer:
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
@@ -35,6 +75,9 @@ class Trainer:
         self.start_epoch = 1
         self.use_amp = bool(config["training"].get("use_amp", True)) and self.device.type == "cuda"
         self.eval_message_seed = int(config["experiment"]["seed"]) + 10_000
+
+        if self.device.type == "cuda":
+            torch.backends.cudnn.benchmark = True
 
         experiment_name = config["experiment"]["name"]
         run_root = Path(config["paths"]["run_root"])
@@ -80,7 +123,10 @@ class Trainer:
         color_mode = str(dataset_cfg.get("color_mode", "rgb"))
         uv_offset = float(dataset_cfg.get("uv_offset", 0.5))
         batch_size = int(self.config["training"]["batch_size"])
-        train_dataset, val_dataset = self._build_datasets(dataset_root, dataset_cfg, image_size, color_mode, uv_offset)
+        multi_scale = bool(dataset_cfg.get("multi_scale", False))
+        train_dataset, val_dataset = self._build_datasets(
+            dataset_root, dataset_cfg, image_size, color_mode, uv_offset, multi_scale=multi_scale
+        )
 
         common_loader_kwargs: dict[str, Any] = {
             "batch_size": batch_size,
@@ -91,10 +137,18 @@ class Trainer:
             common_loader_kwargs["persistent_workers"] = persistent_workers
             common_loader_kwargs["prefetch_factor"] = prefetch_factor
 
+        train_loader_kwargs = dict(common_loader_kwargs)
+        if multi_scale:
+            train_loader_kwargs["collate_fn"] = _make_multi_scale_collate(
+                short_sides=[int(size) for size in dataset_cfg["short_sides"]],
+                ratios=[(int(ratio[0]), int(ratio[1])) for ratio in dataset_cfg["ratios"]],
+                max_long_side=int(dataset_cfg.get("max_long_side", 384)),
+            )
         train_loader = DataLoader(
             train_dataset,
             shuffle=True,
-            **common_loader_kwargs,
+            drop_last=True,
+            **train_loader_kwargs,
         )
         val_loader = DataLoader(
             val_dataset,
@@ -110,6 +164,7 @@ class Trainer:
         image_size: int,
         color_mode: str,
         uv_offset: float,
+        multi_scale: bool = False,
     ) -> tuple[ImageFolderDataset, ImageFolderDataset]:
         train_dir = dataset_root / str(dataset_cfg["train_dir"])
         val_dir = dataset_root / str(dataset_cfg.get("val_dir", "val2014"))
@@ -120,7 +175,7 @@ class Trainer:
 
         val_paths = collect_image_paths(val_dir) if val_dir.exists() else []
         if val_paths:
-            train_dataset = ImageFolderDataset(train_dir, image_size, image_paths=train_paths, color_mode=color_mode, uv_offset=uv_offset)
+            train_dataset = ImageFolderDataset(train_dir, image_size, image_paths=train_paths, color_mode=color_mode, uv_offset=uv_offset, multi_scale=multi_scale)
             val_dataset = ImageFolderDataset(val_dir, image_size, image_paths=val_paths, color_mode=color_mode, uv_offset=uv_offset)
             return train_dataset, val_dataset
 
@@ -141,7 +196,7 @@ class Trainer:
         if not train_subset:
             raise ValueError("Validation split consumed the entire training set. Reduce dataset.val_split_ratio.")
 
-        train_dataset = ImageFolderDataset(train_dir, image_size, image_paths=train_subset, color_mode=color_mode, uv_offset=uv_offset)
+        train_dataset = ImageFolderDataset(train_dir, image_size, image_paths=train_subset, color_mode=color_mode, uv_offset=uv_offset, multi_scale=multi_scale)
         val_dataset = ImageFolderDataset(train_dir, image_size, image_paths=val_subset, color_mode=color_mode, uv_offset=uv_offset)
         return train_dataset, val_dataset
 
@@ -152,7 +207,6 @@ class Trainer:
         noise_config.setdefault("input_color_mode", self.color_mode)
         noise_config.setdefault("uv_offset", self.uv_offset)
         model = HiddenModel(
-            image_size=int(self.config["dataset"]["image_size"]),
             message_length=int(model_cfg["message_length"]),
             encoder_feature_depth=int(model_cfg.get("encoder_feature_depth", model_cfg.get("encoder_channels", 64))),
             encoder_pre_message_convolutions=int(
@@ -312,7 +366,6 @@ class Trainer:
                 self.scaler.scale(total_loss).backward()
                 self.scaler.step(self.optimizer_enc_dec)
                 self.scaler.update()
-                self.model.noiser.advance_selection()
             else:
                 with torch.no_grad():
                     with self._autocast_context():

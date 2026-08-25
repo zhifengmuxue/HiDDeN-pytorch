@@ -26,6 +26,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--input-dir", type=str, required=True, help="输入图片目录。")
     parser.add_argument("--checkpoint", type=str, default="", help="checkpoint 路径，不传则自动加载最新断点。")
     parser.add_argument("--message", type=str, default="", help="要嵌入的二进制消息，例如 010011。")
+    parser.add_argument("--keep-size", action="store_true", help="保持输入图片原始尺寸，不缩放到 image_size。")
     parser.add_argument("--output-dir", type=str, default="", help="输出目录，不传则写入 run/<实验名>/batch_inference。")
     parser.add_argument("--pattern", type=str, default="*", help="文件匹配模式，例如 *.jpg。")
     parser.add_argument("--limit", type=int, default=0, help="最多处理多少张图，0 表示全部处理。")
@@ -82,7 +83,7 @@ def main() -> None:
     total_bit_errors = 0
 
     for index, image_path in enumerate(image_paths, start=1):
-        image_tensor, _ = load_image(image_path, image_size, color_mode=color_mode, uv_offset=uv_offset)
+        image_tensor, _ = load_image(image_path, image_size, color_mode=color_mode, uv_offset=uv_offset, keep_size=args.keep_size)
         image_tensor = image_tensor.to(device)
         message_tensor, input_message = build_message_tensor(args.message, message_length, device)
 

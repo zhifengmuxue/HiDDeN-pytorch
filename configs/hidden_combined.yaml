@@ -1,0 +1,61 @@
+experiment:
+  name: hidden_combined
+  seed: 42
+  device: cuda
+
+paths:
+  dataset_root: dataset
+  run_root: run
+
+dataset:
+  train_dir: train2014
+  val_dir: val2014
+  val_split_ratio: 0.05
+  image_size: 128
+  color_mode: yuv
+  uv_offset: 0.5
+  multi_scale: true
+  short_sides: [128, 144, 160, 176, 192, 208, 224]
+  ratios: [[1, 1], [4, 3], [3, 2], [16, 9], [3, 4], [2, 3], [9, 16]]
+  max_long_side: 320
+  num_workers: 6
+  persistent_workers: true
+  prefetch_factor: 4
+
+model:
+  message_length: 30
+  encoder_feature_depth: 64
+  decoder_feature_depth: 64
+  adversary_feature_depth: 64
+  encoder_pre_message_convolutions: 3
+  encoder_post_message_convolutions: 1
+  decoder_convolutions: 6
+  adversary_convolutions: 2
+
+noise:
+  transmission_noise_type: combined
+  transmission_recipe: all_noise
+  transmission_dropout: 0.3
+  transmission_cropout: 0.3
+  transmission_crop_size: 0.035
+  transmission_gaussian_sigma: 2.0
+  transmission_jpeg_quality: 50
+  transmission_jpeg_cutoff: 5
+  transmission_jpegu_yd: 0.0
+  transmission_jpegu_yc: 5
+  transmission_jpegu_uvd: 0.0
+  transmission_jpegu_uvc: 3
+
+training:
+  epochs: 200
+  batch_size: 16
+  learning_rate: 0.001
+  weight_decay: 0.0
+  use_amp: true
+  log_interval: 10
+  save_interval: 5
+
+loss:
+  encoder_weight: 0.7
+  decoder_weight: 1.0
+  adversary_gradient_scale: 0.001

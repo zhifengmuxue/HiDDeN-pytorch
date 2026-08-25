@@ -9,6 +9,7 @@ import argparse
 import json
 import random
 from pathlib import Path
+from typing import Any
 
 import torch
 from PIL import Image
@@ -26,6 +27,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--input", type=str, required=True, help="输入图片路径。")
     parser.add_argument("--checkpoint", type=str, default="", help="checkpoint 路径，不传则自动加载最新断点。")
     parser.add_argument("--message", type=str, default="", help="要嵌入的二进制消息，例如 010011。")
+    parser.add_argument("--keep-size", action="store_true", help="保持输入图片原始尺寸，不缩放到 image_size。")
     parser.add_argument("--output-dir", type=str, default="", help="输出目录，不传则写入 run/<实验名>/inference。")
     return parser.parse_args()
 
@@ -45,7 +47,6 @@ def build_model(config: dict, device: torch.device) -> HiddenModel:
     noise_config.setdefault("input_color_mode", str(dataset_cfg.get("color_mode", "rgb")).lower())
     noise_config.setdefault("uv_offset", float(dataset_cfg.get("uv_offset", 0.5)))
     model = HiddenModel(
-        image_size=int(dataset_cfg["image_size"]),
         message_length=int(model_cfg["message_length"]),
         encoder_feature_depth=int(model_cfg.get("encoder_feature_depth", model_cfg.get("encoder_channels", 64))),
         encoder_pre_message_convolutions=int(
@@ -63,15 +64,20 @@ def build_model(config: dict, device: torch.device) -> HiddenModel:
     return model.to(device)
 
 
-def load_image(image_path: str | Path, image_size: int, color_mode: str = "rgb", uv_offset: float = 0.5) -> tuple[torch.Tensor, Image.Image]:
+def load_image(
+    image_path: str | Path,
+    image_size: int,
+    color_mode: str = "rgb",
+    uv_offset: float = 0.5,
+    keep_size: bool = False,
+) -> tuple[torch.Tensor, Image.Image]:
     path = Path(image_path)
     image = Image.open(path).convert("RGB")
-    transform = transforms.Compose(
-        [
-            transforms.Resize((image_size, image_size)),
-            transforms.ToTensor(),
-        ]
-    )
+    transform_steps: list[Any] = []
+    if not keep_size:
+        transform_steps.append(transforms.Resize((image_size, image_size)))
+    transform_steps.append(transforms.ToTensor())
+    transform = transforms.Compose(transform_steps)
     image_tensor = transform(image).unsqueeze(0)
     if color_mode.lower() == "yuv":
         image_tensor = rgb_to_yuv(image_tensor, uv_offset=uv_offset)
@@ -125,7 +131,7 @@ def main() -> None:
     output_dir = build_output_dir(config, args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    image_tensor, _ = load_image(args.input, image_size, color_mode=color_mode, uv_offset=uv_offset)
+    image_tensor, _ = load_image(args.input, image_size, color_mode=color_mode, uv_offset=uv_offset, keep_size=args.keep_size)
     image_tensor = image_tensor.to(device)
     message_tensor, input_message = build_message_tensor(args.message, message_length, device)
 
